@@ -126,6 +126,99 @@ def test_fit_resolves_default_embedding_model(monkeypatch):
     assert len(topics) == 16
 
 
+def _configured() -> BERTopic:
+    model = BERTopic(
+        embedding_model=HashEmbedder(),
+        min_topic_size=4,
+        n_neighbors=5,
+        reduce_outliers=False,
+        exclude=["ペット"],
+        protect=["あ"],
+        fillers=["えーと"],
+        pos=["名詞", "動詞"],
+        stopwords=["こと"],
+    )
+    model.fit_transform(_documents())
+    return model
+
+
+def _ja_settings(model: BERTopic) -> dict[str, list[str]]:
+    config = model.ja_config
+    return {
+        "exclude": list(config.exclude),
+        "protect": list(config.protect),
+        "fillers": list(config.fillers),
+        "pos": list(config.pos),
+        "stopwords": list(config.stopwords),
+    }
+
+
+def _info_rows(model: BERTopic) -> list[tuple]:
+    rows = []
+    for record in model.get_topic_info().to_dict(orient="records"):
+        docs = record.get("Representative_Docs")
+        rows.append(
+            (
+                int(record["Topic"]),
+                int(record["Count"]),
+                record["Name"],
+                tuple(record["Representation"]),
+                tuple(docs) if isinstance(docs, list) else docs,
+            )
+        )
+    return rows
+
+
+def test_get_params_ignores_ja_only_constructor_arguments():
+    model = BERTopic(embedding_model=HashEmbedder(), fillers=["えーと"], exclude=["こと"])
+    params = model.get_params()
+    assert "fillers" not in params
+    assert "exclude" not in params
+    assert "vectorizer_model" in params
+    assert model.ja_config.fillers == ["えーと"]
+
+
+def test_save_load_round_trip(tmp_path):
+    model = _configured()
+    before = _info_rows(model)
+    settings = _ja_settings(model)
+    words = {word for row in before for word in row[3]}
+    assert "野菜" in words
+
+    pickle_path = tmp_path / "model.pkl"
+    safe_path = tmp_path / "model_dir"
+    model.save(pickle_path)
+    model.save(safe_path, serialization="safetensors", save_embedding_model=False)
+
+    loaded_pickle = BERTopic.load(pickle_path)
+    loaded_safe = BERTopic.load(safe_path, embedding_model=HashEmbedder())
+    for loaded in (loaded_pickle, loaded_safe):
+        assert type(loaded).__module__ == "bertopic_ja._model"
+        assert _info_rows(loaded) == before
+        assert _ja_settings(loaded) == settings
+        assert loaded._embeddings is not None
+        assert loaded._embeddings.shape == model._embeddings.shape
+        documents = list(loaded._documents)
+        calls = len(loaded.embedding_model.calls)
+        loaded.refit(min_topic_size=4)
+        assert documents not in loaded.embedding_model.calls[calls:]
+
+    model.exclude("野菜")
+    excluded = _info_rows(model)
+    assert "野菜" not in {word for row in excluded for word in row[3]}
+    for path, embedding in (
+        (pickle_path, None),
+        (safe_path, HashEmbedder()),
+    ):
+        loaded = BERTopic.load(path, embedding_model=embedding)
+        loaded.exclude("野菜")
+        assert _info_rows(loaded) == excluded
+        assert loaded.ja_config.exclude == model.ja_config.exclude
+        tokens = loaded.vectorizer_model.build_analyzer()("この野菜は病院である")
+        assert "野菜" not in tokens
+        assert "病院" in tokens
+
+
 def test_fit_resolves_string_embedding_model(monkeypatch):
     backend = HashEmbedder()
     monkeypatch.setattr(

@@ -12,4 +12,4 @@ from bertopic_ja._model import BERTopic
 from bertopic_ja._tokenizer import DEFAULT_POS
 
 __all__ = ["BERTopic", "DEFAULT_POS"]
-__version__ = "0.1.2"
+__version__ = "0.2.0"

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bertopic-ja"
-version = "0.1.2"
+version = "0.2.0"
 description = "日本語の文書から、どんなトピックが話されているかを探索するための BERTopic。Sudachi でトピック語を分かち書きします。"
 readme = "README.md"
 license = "MIT"
@@ -30,6 +30,7 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Text Processing :: Linguistic",
 ]
