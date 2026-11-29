@@ -1,3 +1,5 @@
+from collections import Counter
+
 import numpy as np
 
 from bertopic_ja import BERTopic
@@ -72,7 +74,8 @@ def test_topic_words_are_content_nouns():
     ]
     assert words
     assert all(words)
-    assert "病院" in words
+    assert "猫" in words
+    assert "話" in words
     assert "野菜" in words
 
 
@@ -167,6 +170,50 @@ def _info_rows(model: BERTopic) -> list[tuple]:
             )
         )
     return rows
+
+
+def test_reduce_outliers_true_and_false():
+    docs = _documents()
+    for enabled in (True, False):
+        model = BERTopic(
+            embedding_model=HashEmbedder(),
+            min_topic_size=4,
+            n_neighbors=5,
+            reduce_outliers=enabled,
+        )
+        topics, _probs = model.fit_transform(docs)
+        assert len(topics) == len(docs)
+        assert len(model.get_topic_info()) >= 1
+
+
+def test_reduce_outliers_handles_noise_documents():
+    model = _fitted()
+    topics = list(model.topics_)
+    topics[0] = -1
+    model.topic_sizes_ = dict(Counter(topics))
+    updated = model.reduce_outliers(model._documents, topics)
+    assert len(updated) == len(topics)
+    assert all(isinstance(topic, (int, np.integer)) for topic in updated)
+
+
+def test_exclude_keeps_topic_info_explain_suggest_and_refit():
+    model = _fitted()
+    info = model.exclude("野菜", "料理", "レシピ", "話")
+    assert info is not None
+    representations = {int(topic): words for topic, words in zip(info["Topic"], info["Representation"])}
+    assert representations
+    assert any(words == [] for words in representations.values())
+    assert any(words for words in representations.values())
+    explained = model.explain("野菜の料理は病院である")
+    assert "野菜" not in explained["kept"]
+    assert "病院" in explained["kept"]
+    suggested = model.suggest()
+    assert list(suggested.columns) == ["token", "n_topics", "topic_fraction", "doc_frequency"]
+    topics, _probs = model.refit(min_topic_size=4)
+    assert len(topics) == 16
+    assert len(model.get_topic_info()) >= 1
+    model.explain("猫の病院")
+    model.suggest()
 
 
 def test_get_params_ignores_ja_only_constructor_arguments():

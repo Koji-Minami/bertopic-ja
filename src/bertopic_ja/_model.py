@@ -200,6 +200,31 @@ class BERTopic(_BERTopic):
             return None
         return self.get_topic_info()
 
+    def get_topic_info(self, topic: int | None = None) -> pd.DataFrame:
+        """トピックの一覧を返す。語が無くなったトピックも空のリストで返す。"""
+        original = getattr(self, "topic_representations_", None)
+        replaced = False
+        if original:
+            safe: dict[int, list] = {}
+            for topic_id, pairs in original.items():
+                usable = [(word, score) for word, score in (pairs or []) if word]
+                if usable:
+                    safe[topic_id] = usable
+                else:
+                    safe[topic_id] = [("", 0.0)]
+                    replaced = True
+            if replaced:
+                self.topic_representations_ = safe
+        try:
+            info = super().get_topic_info(topic)
+        finally:
+            if replaced:
+                self.topic_representations_ = original
+        if "Representation" in info.columns:
+            info = info.copy()
+            info["Representation"] = info["Representation"].map(_without_blank_words)
+        return info
+
     def refit(self, min_topic_size: int | None = None, nr_topics: int | str | None = None):
         """クラスタの粗さだけを変えて学習し直す。埋め込みは再利用する。"""
         self._check_fitted()
@@ -383,6 +408,12 @@ class BERTopic(_BERTopic):
     def _check_fitted(self) -> None:
         if not self._fitted:
             raise RuntimeError("fit_transform を先に呼んでください。")
+
+
+def _without_blank_words(words):
+    if not isinstance(words, (list, tuple)):
+        return words
+    return [word for word in words if word]
 
 
 def _flatten(words: tuple[str | list[str], ...]) -> list[str]:

@@ -1,17 +1,18 @@
 import pickle
 
 from bertopic_ja._config import Config
-from bertopic_ja._tokenizer import build_vectorizer, explain_text, strip_fillers
+from bertopic_ja._tokenizer import _drop_reason, build_vectorizer, explain_text, strip_fillers
 
 
 def test_topic_words_keep_nouns_and_drop_fillers():
     explained = explain_text("えー、あの本は病院です", Config())
     assert "病院" in explained["kept"]
+    assert "本" in explained["kept"]
     dropped = {item["token"]: item["reason"] for item in explained["dropped"]}
     assert "えー" in dropped
     assert dropped["えー"] in {"フィラー", "感動詞"}
     assert "は" in dropped
-    assert dropped["本"] == "1文字"
+    assert "本" not in dropped
     assert "病院" not in dropped
 
 
@@ -75,6 +76,50 @@ def test_optional_function_words_use_normalized_forms():
 def test_default_pos_keeps_na_adjectives():
     explained = explain_text("丁寧で簡単な静かな説明", Config())
     assert explained["kept"] == ["丁寧", "簡単", "静か", "説明"]
+
+
+def test_single_kanji_stays_and_kana_or_symbols_drop():
+    explained = explain_text("駅から近い店で、雨の日も車で行けます。", Config())
+    for word in ("駅", "店", "雨", "車"):
+        assert word in explained["kept"]
+    dropped = {item["token"] for item in explained["dropped"]}
+    assert "から" in dropped
+    assert "の" in dropped
+    assert "も" in dropped
+    assert "、" in dropped
+    assert "。" in dropped
+    normalized = explain_text("ひとのところに、そのとき。こと。", Config())
+    assert "人" in normalized["kept"]
+    assert "所" in normalized["kept"]
+    assert "時" in normalized["kept"]
+    assert "こと" in normalized["kept"]
+    noun = ("名詞", "普通名詞")
+    allowed = frozenset({"名詞"})
+    empty = frozenset()
+    assert _drop_reason("あ", "あ", "あ", noun, empty, empty, allowed, empty) == "1文字"
+    assert _drop_reason("！", "！", "！", noun, empty, empty, allowed, empty) == "1文字"
+    assert _drop_reason("駅", "駅", "駅", noun, empty, empty, allowed, empty) is None
+
+
+def test_exclude_and_protect_match_dictionary_form():
+    excluded = explain_text("予約をしました。", Config(exclude=["する"]))
+    assert "為る" not in excluded["kept"]
+    assert "予約" in excluded["kept"]
+    plain = explain_text("予約をする。", Config(exclude=["する"]))
+    assert plain["kept"] == ["予約"]
+    stopped = explain_text("予約をしました。", Config(stopwords=["する"]))
+    assert "為る" not in stopped["kept"]
+    protected = explain_text("予約をしました。", Config(exclude=["為る"], protect=["する"]))
+    assert "為る" in protected["kept"]
+    assert "予約" in protected["kept"]
+
+
+def test_vectorizer_tokenizer_splits_without_token_pattern():
+    tokens = build_vectorizer(Config()).build_tokenizer()("駅から近い店で、雨の日も車で行けます。")
+    assert "駅" in tokens
+    assert "店" in tokens
+    assert "雨" in tokens
+    assert "車" in tokens
 
 
 def test_analyzer_is_picklable():
