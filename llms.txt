@@ -29,7 +29,7 @@ topic_model = BERTopic()
 topics, probs = topic_model.fit_transform(docs)
 ```
 
-クラス名は `BERTopic`。import だけ `bertopic_ja`。公式の `fit_transform`、`get_topic`、`get_topic_info`、`visualize_documents`、`save`、`transform` はそのまま使える。
+クラス名は `BERTopic`。import だけ `bertopic_ja`。公式の `fit_transform`、`get_topic`、`get_topic_info`、`visualize_documents`、`save`、`load`、`transform` はそのまま使える。`save` と `load` は pickle と safetensors の両方で、`exclude` / `protect` / `fillers` / `pos` / `stopwords` を戻す。safetensors で読むときは `embedding_model` を渡す。
 
 無指定の埋め込みは `language="multilingual"`（paraphrase-multilingual-MiniLM-L12-v2）。モデル名の差し替えは `embedding_model=` の一つだけ。
 
@@ -47,6 +47,8 @@ topics, probs = topic_model.fit_transform(docs)
 初期状態で落とすのは、指定した品詞以外、1文字、代名詞、数詞、フィラーだけ。見る、行く、良い、する、ことは残る。外すときは `exclude` か `stopwords` に、出てくる正規化形を書く。`stopwords` の初期値は空。`protect` はフィラーや1文字も残す。
 
 任意の機能語リスト（初期値ではない）: 為る（する・した）、有る（ある）、成る（なる）、居る（いる）、こと。もの→物、ため→為 は1文字なので指定しなくても出ない。名詞だけは `pos: ["名詞"]`。外す前は `suggest()` と `preview_exclude([...])`（fit 後、設定は変えない）。適用は `exclude`。`refit` はクラスタの粗さだけで、語の除外には不要。見た→見る、した→為る。
+
+Sudachi の正規化形のため、トピック語は「為る」「有る」などの漢字表記になる。`exclude` や `stopwords` に「する」を入れても、出てくる語は「為る」なので一致せず外れないことがある。指定する語は `get_topic_info()` の結果に出ている表記を見る。LLM に除外語を選ばせるときも、ひらがなの原形ではなく `get_topic_info()` に出た表記を渡し、正規化形で漢字になる前提を伝える。
 
 フィラー（えー、あのー、まあ）はトピック語からだけ最初から外す。本文には残す。「あの本」の「あの」は消さない。本文から消すときだけ `fillers=` を渡す。
 

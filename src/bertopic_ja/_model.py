@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+import numpy as np
 import pandas as pd
 from bertopic import BERTopic as _BERTopic
 from bertopic.backend import BaseEmbedder
@@ -15,6 +17,9 @@ from umap import UMAP
 
 from bertopic_ja._config import Config
 from bertopic_ja._tokenizer import DEFAULT_POS, build_vectorizer, explain_text, strip_fillers
+
+_JA_STATE_NAME = "bertopic_ja.json"
+_JA_EMBEDDINGS_NAME = "document_embeddings.npy"
 
 
 class BERTopic(_BERTopic):
@@ -93,6 +98,79 @@ class BERTopic(_BERTopic):
     def to_yaml(self, path: str | Path) -> None:
         """今の設定を YAML に書き戻す。"""
         self.ja_config.to_yaml(path)
+
+    @classmethod
+    def _get_param_names(cls):
+        """safetensors 保存が読む引数名を、親クラスのものに限る。
+
+        公式の ``get_params`` は、このクラスの ``__init__`` に並ぶ名前を
+        インスタンス属性として読む。``fillers`` などは ``ja_config`` にしか
+        無いので、親の引数名を返さないと保存時に ``AttributeError`` になる。
+        """
+        return _BERTopic._get_param_names()
+
+    def save(
+        self,
+        path,
+        serialization: Literal["safetensors", "pickle", "pytorch"] = "pickle",
+        save_embedding_model: bool | str = True,
+        save_ctfidf: bool = False,
+    ):
+        """学習済みモデルを保存する。日本語の設定も一緒に書く。"""
+        super().save(
+            path,
+            serialization=serialization,
+            save_embedding_model=save_embedding_model,
+            save_ctfidf=save_ctfidf,
+        )
+        if serialization in {"safetensors", "pytorch"}:
+            self._write_ja_state(Path(path))
+
+    @classmethod
+    def load(cls, path: str, embedding_model=None):
+        """保存したモデルを読む。日本語の設定も戻す。"""
+        loaded = super().load(path, embedding_model=embedding_model)
+        directory = Path(path)
+        state_path = directory / _JA_STATE_NAME
+        if not state_path.is_file():
+            return loaded
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        loaded.__class__ = cls
+        loaded.ja_config = Config.from_mapping(state["ja_config"])
+        loaded._documents = [str(document) for document in state.get("documents") or []]
+        loaded._fitted = bool(state.get("fitted"))
+        embeddings_path = directory / _JA_EMBEDDINGS_NAME
+        if embeddings_path.is_file():
+            loaded._embeddings = np.load(embeddings_path)
+        else:
+            loaded._embeddings = None
+        representative_docs = state.get("representative_docs") or {}
+        loaded.representative_docs_ = {
+            int(topic_id): [str(document) for document in documents]
+            for topic_id, documents in representative_docs.items()
+        }
+        loaded.vectorizer_model = build_vectorizer(loaded.ja_config)
+        if loaded.representation_model is None:
+            loaded.representation_model = KeyBERTInspired()
+        return loaded
+
+    def _write_ja_state(self, directory: Path) -> None:
+        payload = {
+            "ja_config": self.ja_config.to_dict(),
+            "documents": list(self._documents),
+            "fitted": bool(self._fitted),
+            "representative_docs": {
+                str(int(topic_id)): [str(document) for document in documents]
+                for topic_id, documents in (self.representative_docs_ or {}).items()
+            },
+        }
+        directory.mkdir(exist_ok=True, parents=True)
+        (directory / _JA_STATE_NAME).write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        if self._embeddings is not None:
+            np.save(directory / _JA_EMBEDDINGS_NAME, np.asarray(self._embeddings))
 
     def fit_transform(self, documents, embeddings=None, **kwargs):
         """文書をクラスタリングし、トピック番号の列を返す。"""
