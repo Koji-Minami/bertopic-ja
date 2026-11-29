@@ -110,6 +110,33 @@ def test_exclude_drops_a_verb_without_a_preset_list():
     assert "方法" in model.vectorizer_model.build_analyzer()("良い方法を見る")
 
 
+def test_long_joined_documents_fit_and_exclude():
+    from bertopic_ja._tokenizer import _MAX_INPUT_BYTES
+
+    def grow(unit: str) -> str:
+        text = unit
+        while len(" ".join([text] * 8).encode("utf-8")) <= _MAX_INPUT_BYTES:
+            text += unit
+        return text
+
+    cats = [grow("猫の病院とペットフードの話です。")] * 8
+    meals = [grow("料理のレシピと野菜の話です。")] * 8
+    assert len(" ".join(cats).encode("utf-8")) > _MAX_INPUT_BYTES
+    model = BERTopic(
+        embedding_model=HashEmbedder(),
+        min_topic_size=4,
+        n_neighbors=5,
+        reduce_outliers=False,
+    )
+    topics, _probs = model.fit_transform(cats + meals)
+    assert len(topics) == 16
+    info = model.exclude("野菜")
+    assert info is not None
+    words = {word for values in info["Representation"] for word in values}
+    assert "野菜" not in words
+    assert "病院" in words or "猫" in words
+
+
 def test_embeddings_follow_the_documents():
     embedder = HashEmbedder()
     vectors = embedder.embed(["猫", "料理"])
