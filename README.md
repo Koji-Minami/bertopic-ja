@@ -72,11 +72,83 @@ topic_model = BERTopic(stopwords=["こと", "為る"])
 topic_model.exclude("見る")
 ```
 
-別の埋め込みモデルにするときは、名前を一つ渡します。
+別の埋め込みモデルは `embedding_model` に渡します。長い文書と、接頭辞が要るモデルは次の節です。
+
+## 長い文書での埋め込みモデルの選び方
+
+発言や記事が長いときは、512 トークン以上入るモデルを `embedding_model` に渡します。何も指定しない `paraphrase-multilingual-MiniLM-L12-v2` は、sentence-transformers の設定で 128 トークンまでです。それより長い文は、先頭だけが埋め込みに入ります。
+
+国会会議録の政府側の答弁 682 件では、このトークナイザで 682 件中 603 件が 128 トークンを超えていました。`min_topic_size=15`、`n_neighbors=15`（文書数が 500 以上のときにこのパッケージが使う近傍数）で、UMAP の `random_state` を 10 通り変えると、トピック数は 2 から 15 まで揺れ、最大のトピックが全体の半分を超えたのが 10 回中 6 回でした。512 トークン以上入る `intfloat/multilingual-e5-small`、`intfloat/multilingual-e5-base`、`intfloat/multilingual-e5-large`、`Alibaba-NLP/gte-multilingual-base`、`cl-nagoya/ruri-v3-130m`、`cl-nagoya/ruri-v3-310m` では 10 回中 0 回でした。入力長が同じく 128 トークンの `paraphrase-multilingual-mpnet-base-v2` は、パラメータ数が MiniLM の約 2.4 倍でも 10 回中 8 回潰れました。8192 トークンの `BAAI/bge-m3` は 10 回中 1 回潰れました。
+
+e5 のトークナイザでは、同じ 682 件のうち 512 トークンを超えたのは 15 件でした。第一候補は `intfloat/multilingual-e5-base`（最大 512 トークン）です。クラスタリングでは、各入力の先頭に `query: `（コロンのあとに空白）を付けます。日本語に特化するなら `cl-nagoya/ruri-v3-130m`（最大 8192 トークン）で、接頭辞は `トピック: ` です。
+
+名前の文字列を渡すと、本文をそのまま埋め込みます。
 
 ```python
-topic_model = BERTopic(embedding_model="cl-nagoya/ruri-v3-310m")
+topic_model = BERTopic(embedding_model="intfloat/multilingual-e5-base")
 ```
+
+接頭辞は、埋め込みの `encode` のときだけ付けます。トピック語を作る本文には付けません。`default_prompt_name` を指定した `SentenceTransformer` を `embedding_model` に渡すと、`fit_transform` がそのモデルの `encode` を呼び、接頭辞が付きます。
+
+```python
+from sentence_transformers import SentenceTransformer
+
+from bertopic_ja import BERTopic
+
+encoder = SentenceTransformer(
+    "intfloat/multilingual-e5-base",
+    prompts={"query": "query: "},
+    default_prompt_name="query",
+)
+topic_model = BERTopic(embedding_model=encoder)
+topics, probs = topic_model.fit_transform(docs)
+```
+
+```python
+encoder = SentenceTransformer(
+    "cl-nagoya/ruri-v3-130m",
+    prompts={"topic": "トピック: "},
+    default_prompt_name="topic",
+)
+topic_model = BERTopic(embedding_model=encoder)
+topics, probs = topic_model.fit_transform(docs)
+```
+
+埋め込みを先に計算して渡すこともできます。`embeddings` を渡すと、`fit_transform` は文書の埋め込みを計算し直さず、その配列を使います。トピック語の類似度には `embedding_model` を使うので、同じ encoder を渡します。
+
+```python
+embeddings = encoder.encode(docs)
+topic_model = BERTopic(embedding_model=encoder)
+topics, probs = topic_model.fit_transform(docs, embeddings=embeddings)
+```
+
+重みのファイルは、e5-base が約 1.1GB、ruri-v3-130m が約 530MB、既定の MiniLM が約 470MB です。CPU だけで政府側 682 件を埋めた計測では、MiniLM が 5.7 秒、e5-base が 48.6 秒、ruri-v3-130m が 35.4 秒でした。
+
+トピック数は UMAP の乱数で揺れます。このパッケージは UMAP を `random_state=42`、`n_jobs=1` で作り、`fit_transform` のたびに作り直します。乱数用の `seed` 引数はありません。公式 BERTopic の `seed_topic_list` は種になる語のリストで、このパッケージのコンストラクタにはありません。上の条件で `random_state=42` にすると、政府側は 2 トピック（592 件と 90 件）になりました。数通り見るときは、`_make_umap` が返す UMAP の `random_state` を変えます。
+
+```python
+class Seeded(BERTopic):
+    def __init__(self, seed: int = 42, **kwargs):
+        self._seed = seed
+        super().__init__(**kwargs)
+
+    def _make_umap(self, n_docs: int):
+        model = super()._make_umap(n_docs)
+        model.random_state = self._seed
+        return model
+
+
+for seed in (42, 1, 2):
+    model = Seeded(
+        seed=seed,
+        embedding_model=encoder,
+        min_topic_size=15,
+        n_neighbors=15,
+    )
+    model.fit_transform(docs)
+```
+
+同じ MiniLM のまま、文を重なりのある窓に分けて埋め込みを平均する方法も試しました。半分を超える潰れは減りましたが、トピックの分かれ方は 512 トークン以上のモデルには及びません。重なりの幅を変えても、効果は幅に対して単調ではありませんでした。
 
 ## 設定ファイル
 
