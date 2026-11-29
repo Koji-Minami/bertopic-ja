@@ -1,7 +1,16 @@
 import pickle
 
 from bertopic_ja._config import Config
-from bertopic_ja._tokenizer import _drop_reason, build_vectorizer, explain_text, strip_fillers
+from bertopic_ja._tokenizer import (
+    _MAX_INPUT_BYTES,
+    _WINDOW_CHARS,
+    _drop_reason,
+    build_vectorizer,
+    explain_text,
+    iter_morphemes,
+    strip_fillers,
+    tokenizer,
+)
 
 
 def test_topic_words_keep_nouns_and_drop_fillers():
@@ -120,6 +129,61 @@ def test_vectorizer_tokenizer_splits_without_token_pattern():
     assert "店" in tokens
     assert "雨" in tokens
     assert "車" in tokens
+
+
+def _repeat_past(unit: str, limit: int) -> str:
+    text = unit
+    while len(text.encode("utf-8")) <= limit:
+        text += unit
+    return text
+
+
+def _whole(text: str) -> list[tuple[str, str]]:
+    tagger, mode = tokenizer()
+    return [
+        (morpheme.surface(), morpheme.normalized_form())
+        for morpheme in tagger.tokenize(text, mode)
+    ]
+
+
+def _windowed(text: str) -> list[tuple[str, str]]:
+    return [
+        (morpheme.surface(), morpheme.normalized_form())
+        for morpheme in iter_morphemes(text)
+    ]
+
+
+def test_windows_match_unsplit_tokens():
+    sentence = "使いにくかった製品は高かった。新しい道具を使った。\n"
+    text = sentence
+    while len(text) <= _WINDOW_CHARS:
+        text += sentence
+    assert len(text.encode("utf-8")) < _MAX_INPUT_BYTES
+    assert _windowed(text) == _whole(text)
+    assert _windowed(sentence) == _whole(sentence)
+    spaced = "猫の病院 料理のレシピ 雨の日 "
+    spaced_text = spaced
+    while len(spaced_text) <= _WINDOW_CHARS:
+        spaced_text += spaced
+    assert _windowed(spaced_text) == _whole(spaced_text)
+
+
+def test_over_byte_limit_does_not_raise():
+    with_breaks = _repeat_past("猫の病院です。\n", _MAX_INPUT_BYTES)
+    without_breaks = _repeat_past("猫病院雨車", _MAX_INPUT_BYTES)
+    assert len(with_breaks.encode("utf-8")) > _MAX_INPUT_BYTES
+    assert len(without_breaks.encode("utf-8")) > _MAX_INPUT_BYTES
+    analyzer = build_vectorizer(Config()).build_analyzer()
+    with_tokens = analyzer(with_breaks)
+    without_tokens = analyzer(without_breaks)
+    assert "病院" in with_tokens
+    assert "猫" in with_tokens
+    assert "猫" in without_tokens
+    assert "病院" in without_tokens
+    surfaces = {morpheme.surface() for morpheme in iter_morphemes(without_breaks)}
+    assert {"猫", "病院", "雨", "車"} <= surfaces
+    explain_text(with_breaks, Config())
+    explain_text(without_breaks, Config())
 
 
 def test_analyzer_is_picklable():

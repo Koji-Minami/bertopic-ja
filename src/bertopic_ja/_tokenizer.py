@@ -36,6 +36,12 @@ DEFAULT_POS: tuple[str, ...] = ("名詞", "形容詞", "動詞", "形状詞")
 
 _NOUN_SUBCATEGORIES_TO_DROP = frozenset({"代名詞", "数詞"})
 
+# Sudachi は 49,149 バイトを超える入力を拒否する。約 8,000 字なら UTF-8 でも収まる。
+_MAX_INPUT_BYTES = 49149
+_WINDOW_CHARS = 8000
+# 句点・改行・空白。ここで切ると、語の途中で分かれない。
+_SPLIT_AFTER = frozenset("。．.\n\r\t \u3000")
+
 
 @lru_cache(maxsize=1)
 def tokenizer():
@@ -75,12 +81,43 @@ def _forms(morpheme) -> tuple[str, str]:
     return surface, normalized
 
 
+def _fit_input_end(text: str, start: int, end: int) -> int:
+    while end > start and len(text[start:end].encode("utf-8")) >= _MAX_INPUT_BYTES:
+        end -= 1
+    return end
+
+
+def _prefer_break(text: str, start: int, end: int) -> int:
+    for index in range(end - 1, start, -1):
+        if text[index] in _SPLIT_AFTER:
+            return index + 1
+    return end
+
+
+def _input_pieces(text: str):
+    """Sudachi に渡せる長さへ分ける。短い入力はそのまま返す。"""
+    if len(text) <= _WINDOW_CHARS and len(text.encode("utf-8")) < _MAX_INPUT_BYTES:
+        yield text
+        return
+    start = 0
+    length = len(text)
+    while start < length:
+        end = _fit_input_end(text, start, min(start + _WINDOW_CHARS, length))
+        if end < length:
+            end = _fit_input_end(text, start, _prefer_break(text, start, end))
+        if end <= start:
+            end = _fit_input_end(text, start, start + 1)
+        yield text[start:end]
+        start = end
+
+
 def iter_morphemes(text: str):
     if not text or not str(text).strip():
         return
     tagger, mode = tokenizer()
-    for morpheme in tagger.tokenize(str(text), mode):
-        yield morpheme
+    for piece in _input_pieces(str(text)):
+        for morpheme in tagger.tokenize(piece, mode):
+            yield morpheme
 
 
 def strip_fillers(text: str, fillers: list[str]) -> str:
