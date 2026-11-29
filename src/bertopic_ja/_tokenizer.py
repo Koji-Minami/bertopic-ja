@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from functools import lru_cache
 
 from sklearn.feature_extraction.text import CountVectorizer
@@ -130,18 +131,22 @@ def _compound_readings(host, suffix) -> tuple[str, str, tuple[str, ...]]:
 
 
 def _iter_tokens(text: str):
-    """トピック語の候補を、(表層, 正規化形, 品詞) で返す。"""
+    """トピック語の候補を、(表層, 正規化形, 辞書形, 品詞) で返す。
+
+    出す語は正規化形のままにする。辞書形は除外や保護の照合にだけ使う。
+    """
     morphemes = list(iter_morphemes(text))
     index = 0
     while index < len(morphemes):
         current = morphemes[index]
         nxt = morphemes[index + 1] if index + 1 < len(morphemes) else None
         if nxt is not None and _hosts_adjectival_suffix(current) and _is_adjectival_suffix(nxt):
-            yield _compound_readings(current, nxt)
+            surface, lemma, pos = _compound_readings(current, nxt)
+            yield surface, lemma, lemma, pos
             index += 2
             continue
-        surface, normalized, _dictionary = _readings(current)
-        yield surface, normalized, _pos(current)
+        surface, normalized, dictionary = _readings(current)
+        yield surface, normalized, dictionary, _pos(current)
         index += 1
 
 
@@ -166,10 +171,11 @@ def _collect(
 ) -> tuple[list[str], list[dict[str, str]]]:
     kept: list[str] = []
     dropped: list[dict[str, str]] = []
-    for surface, token, pos in _iter_tokens(text):
+    for surface, token, dictionary, pos in _iter_tokens(text):
         reason = _drop_reason(
             token,
             surface,
+            dictionary,
             pos,
             protect,
             exclude,
@@ -183,16 +189,41 @@ def _collect(
     return kept, dropped
 
 
+def _matches(token: str, surface: str, dictionary: str, words: frozenset[str]) -> bool:
+    return token in words or surface in words or dictionary in words
+
+
+def _is_kana(char: str) -> bool:
+    code = ord(char)
+    return (
+        0x3040 <= code <= 0x309F
+        or 0x30A0 <= code <= 0x30FF
+        or 0x31F0 <= code <= 0x31FF
+        or 0xFF66 <= code <= 0xFF9D
+    )
+
+
+def _is_kana_only(token: str) -> bool:
+    return bool(token) and all(_is_kana(char) for char in token)
+
+
+def _is_symbol_only(token: str) -> bool:
+    if not token:
+        return False
+    return all(unicodedata.category(char).startswith(("P", "S")) for char in token)
+
+
 def _drop_reason(
     token: str,
     surface: str,
+    dictionary: str,
     pos: tuple[str, ...],
     protect: frozenset[str],
     exclude: frozenset[str],
     allowed_pos: frozenset[str],
     stopwords: frozenset[str],
 ) -> str | None:
-    if token in protect or surface in protect:
+    if _matches(token, surface, dictionary, protect):
         return None
     if token in FILLER_TOKENS or surface in FILLER_TOKENS:
         return "フィラー"
@@ -200,15 +231,16 @@ def _drop_reason(
     pos_sub = pos[1] if len(pos) > 1 else ""
     if pos_main == "感動詞":
         return "感動詞"
-    if token in exclude or surface in exclude:
+    if _matches(token, surface, dictionary, exclude):
         return "除外"
-    if token in stopwords or surface in stopwords:
+    if _matches(token, surface, dictionary, stopwords):
         return "ストップワード"
     if pos_main not in allowed_pos:
         return pos_main or "品詞"
     if pos_main == "名詞" and pos_sub in _NOUN_SUBCATEGORIES_TO_DROP:
         return pos_sub
-    if len(token) <= 1:
+    # 漢字1文字（駅、人、所）は残す。仮名だけ、記号だけは落とす。
+    if len(token) <= 1 and (not token or _is_kana_only(token) or _is_symbol_only(token)):
         return "1文字"
     if token.isdigit():
         return "数"
@@ -235,7 +267,19 @@ class _TopicWordAnalyzer:
         return kept
 
 
+class _TopicWordVectorizer(CountVectorizer):
+    """トピック語用の CountVectorizer。
+
+    analyzer が Sudachi なので token_pattern は使わない。外れ値の再割り当ては
+    ``build_tokenizer`` を呼ぶ。``token_pattern=None`` のまま親の実装に渡すと
+    ``re.compile(None)`` が TypeError になる。
+    """
+
+    def build_tokenizer(self):
+        return self.build_analyzer()
+
+
 def build_vectorizer(config: Config) -> CountVectorizer:
     """トピック語専用の CountVectorizer。クラスタ分けには使わない。"""
     analyzer = _TopicWordAnalyzer(config.protect, config.exclude, config.pos, config.stopwords)
-    return CountVectorizer(analyzer=analyzer, token_pattern=None)
+    return _TopicWordVectorizer(analyzer=analyzer, token_pattern=None)
