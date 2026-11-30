@@ -1,0 +1,195 @@
+# PyPI Trusted Publishing. 手順は README の「リリース」。
+# タグの push では動かさない。GitHub Release の公開が、出すと決める操作だから。
+# このファイルはデフォルトブランチのものが使われる。配布物はリリースタグの
+# コミットから作り、版がタグの先頭の v を除いたものと違うときは失敗する
+# （v0.2.0 → 0.2.0）。プレリリースではジョブを実行しない。
+
+name: release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pypi
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: false
+      - run: uv run --frozen pytest
+
+  build:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: Build sdist and wheel
+        run: uv build
+      - name: Check the built version matches the release tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python3 - <<'PY'
+          import ast
+          import os
+          import sys
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"]
+          parts = tag[1:].split(".") if tag.startswith("v") else []
+          if not (
+              len(parts) == 3
+              and all(
+                  part.isascii()
+                  and part.isdigit()
+                  and (part == "0" or not part.startswith("0"))
+                  for part in parts
+              )
+          ):
+              sys.exit(f"release tag {tag!r} must look like v0.2.0")
+          expected = tag[1:]
+
+          dist = Path("dist")
+          wheels = sorted(path for path in dist.glob("*.whl") if path.is_file())
+          sdists = sorted(path for path in dist.glob("*.tar.gz") if path.is_file())
+          if len(wheels) != 1 or len(sdists) != 1:
+              sys.exit(
+                  f"expected one wheel and one sdist in dist/, found {wheels} and {sdists}"
+              )
+          wheel, sdist = wheels[0], sdists[0]
+          expected_wheel = f"bertopic_ja-{expected}-py3-none-any.whl"
+          expected_sdist = f"bertopic_ja-{expected}.tar.gz"
+          if wheel.name != expected_wheel or sdist.name != expected_sdist:
+              sys.exit(
+                  "filename mismatch: "
+                  f"wheel {wheel.name} (expected {expected_wheel}), "
+                  f"sdist {sdist.name} (expected {expected_sdist})"
+              )
+
+          def metadata_version(text: str, label: str) -> str:
+              for line in text.splitlines():
+                  if line.startswith("Version: "):
+                      return line.split(": ", 1)[1].strip()
+              sys.exit(f"{label}: Version field missing")
+
+          def module_version(source: str, label: str) -> str:
+              for node in ast.parse(source).body:
+                  if not isinstance(node, ast.Assign):
+                      continue
+                  for target in node.targets:
+                      if isinstance(target, ast.Name) and target.id == "__version__":
+                          value = node.value
+                          if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                              return value.value
+                          sys.exit(f"{label}: __version__ is not a string")
+              sys.exit(f"{label}: __version__ missing")
+
+          with zipfile.ZipFile(wheel) as archive:
+              metadata_names = [
+                  name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
+              ]
+              if len(metadata_names) != 1:
+                  sys.exit(f"{wheel.name}: expected one METADATA, found {metadata_names}")
+              wheel_metadata = metadata_version(
+                  archive.read(metadata_names[0]).decode(), wheel.name
+              )
+              init_name = "bertopic_ja/__init__.py"
+              if init_name not in archive.namelist():
+                  sys.exit(f"{wheel.name}: {init_name} missing")
+              wheel_version = module_version(
+                  archive.read(init_name).decode(), f"{wheel.name}:{init_name}"
+              )
+
+          with tarfile.open(sdist) as archive:
+              pkg_info_names = [name for name in archive.getnames() if name.endswith("/PKG-INFO")]
+              if len(pkg_info_names) != 1:
+                  sys.exit(f"{sdist.name}: expected one PKG-INFO, found {pkg_info_names}")
+              pkg_info = archive.extractfile(pkg_info_names[0])
+              if pkg_info is None:
+                  sys.exit(f"{sdist.name}: could not read PKG-INFO")
+              sdist_metadata = metadata_version(pkg_info.read().decode(), sdist.name)
+              init_names = [
+                  name
+                  for name in archive.getnames()
+                  if name.endswith("/src/bertopic_ja/__init__.py")
+              ]
+              if len(init_names) != 1:
+                  sys.exit(f"{sdist.name}: expected one __init__.py, found {init_names}")
+              init_file = archive.extractfile(init_names[0])
+              if init_file is None:
+                  sys.exit(f"{sdist.name}: could not read __init__.py")
+              sdist_version = module_version(init_file.read().decode(), init_names[0])
+
+          found = {
+              "wheel metadata": wheel_metadata,
+              "wheel __version__": wheel_version,
+              "sdist metadata": sdist_metadata,
+              "sdist __version__": sdist_version,
+          }
+          mismatch = {name: version for name, version in found.items() if version != expected}
+          if mismatch:
+              sys.exit(f"tag {tag} expects {expected}, found {found}")
+          print(f"{tag} matches built version {expected}")
+          PY
+      - name: Check distribution metadata
+        run: uvx twine check --strict dist/*.whl dist/*.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [test, build]
+    if: ${{ !github.event.release.prerelease && success() }}
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/bertopic-ja
+    permissions:
+      # Trusted Publishing の OIDC。test と build には付けない。
+      id-token: write
+      # build が上げた dist を取るため。公開権限ではない。
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          print-hash: true
