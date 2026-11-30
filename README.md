@@ -257,3 +257,11 @@ Sudachi の正規化形のため、トピック語の表示は「為る」「有
 公式の `BERTopic(language="multilingual")` は日本語の文をベクトルにできます。トピック語を作るトークナイザは英語向けの空白区切りのままで、日本語では単語に切れません。このパッケージはそのトークナイザを Sudachi に置き換え、品詞とストップワードを設定にし、語の除外とクラスタの再調整をメソッドにしています。
 
 分類器でも、特定の業界向けの分析パイプラインでもありません。ラベルの付いていない文書から話題を探すためのものです。
+
+## リリース
+
+PyPI へは、GitHub Release を公開したときに出します。API トークンは使いません。タグを push しただけでは出ません。
+
+1. PyPI のプロジェクト `bertopic-ja` に Trusted Publisher を追加する。Owner は `Koji-Minami`、Repository name は `bertopic-ja`、Workflow name は `release.yml`、Environment name は `pypi`。
+2. GitHub の Settings → Environments に、名前が `pypi` の環境を作る。シークレットは置かない。公開前に人が承認するなら、Required reviewers を付ける。
+3. この変更を main にマージしたあと、タグ `v0.2.0` の GitHub Release を公開する。下書きとプレリリースでは出さない。`v` を除いた版が、ビルドした sdist と wheel の版と違うときは失敗する。
